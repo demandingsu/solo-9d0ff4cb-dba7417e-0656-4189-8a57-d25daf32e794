@@ -34,10 +34,35 @@
       <ul class="headphones" id="hp-list"></ul>
     </section>
 
+    <section class="panel full" id="cal-panel">
+      <div class="panel-head">
+        <h2>3. 校线排查</h2>
+        <span class="hint">耳机听到的和接线表对不上？每次只让一个话筒发声，记下某副耳机听到/没听到；按「至多一条未锁定线路的实际开关与表上相反」排查，表上已关的线也算候选</span>
+      </div>
+      <div class="cal-controls">
+        <label class="cal-field">发声话筒
+          <select id="cal-mic" aria-label="这次让哪个话筒发声"></select>
+        </label>
+        <span class="cal-arrow">→</span>
+        <label class="cal-field">试听耳机
+          <select id="cal-hp" aria-label="选哪副耳机试听"></select>
+        </label>
+        <button class="btn primary" type="button" id="cal-heard">听到了</button>
+        <button class="btn" type="button" id="cal-not-heard">没听到</button>
+        <span class="hint cal-rule">只要有一条<b>实际开着</b>的线把该话筒送到这副耳机，就算听到（共享送声同样成立）。</span>
+        <span class="cal-spacer"></span>
+        <button class="btn ghost" type="button" id="cal-sample">载入校线示例</button>
+        <button class="btn ghost" type="button" id="cal-clear">清空记录</button>
+      </div>
+      <div id="cal-notice" class="cal-notice" hidden></div>
+      <ul class="cal-records" id="cal-records"></ul>
+      <div id="cal-analysis" class="cal-analysis" aria-live="polite"></div>
+    </section>
+
     <section class="panel full">
       <div class="panel-head">
-        <h2>3. 隔离方案</h2>
-        <span class="hint">最少关线数的方案，关线后每副耳机都只剩必听话筒</span>
+        <h2>4. 隔离方案</h2>
+        <span class="hint">最少关线数的方案，关线后每副耳机都只剩必听话筒；校线回填开关后会按新接法自动重算</span>
       </div>
       <div class="toolbar">
         <button class="btn primary" type="button" id="run">计算隔离方案</button>

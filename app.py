@@ -5,6 +5,7 @@ import os
 
 from flask import Flask, jsonify, render_template, request
 
+import calibration
 import engine
 
 app = Flask(__name__)
@@ -40,7 +41,7 @@ def _plan(network: engine.Network, solution: engine.Solution) -> list[dict]:
 
 
 def _response(state: engine.State, accepted: bool, reason: str = "",
-              http_status: int = 200):
+              http_status: int = 200, extra: dict | None = None):
     network = state.open_network()
     solution = engine.solve(network)
     body = {
@@ -55,6 +56,8 @@ def _response(state: engine.State, accepted: bool, reason: str = "",
         "open_count": len(network.lines),
         "max_lines": engine.MAX_LINES,
     }
+    if extra:
+        body.update(extra)
     return jsonify(body), http_status
 
 
@@ -186,6 +189,90 @@ def healthz():
     return jsonify({"ok": True})
 
 
+# ---------------------------------------------------------------------------
+# Line-check (校线) diagnosis
+# ---------------------------------------------------------------------------
+
+@app.get("/api/calibrate/sample")
+def calibrate_sample():
+    """A wiring crafted for the line-check drill (shared send + a line whose
+    backfill can leave the network un-isolatable)."""
+    state = engine.parse_state(CAL_SAMPLE)
+    return jsonify({"ok": True, "state": _serialize_state(state)})
+
+
+@app.post("/api/calibrate/analyze")
+def calibrate_analyze():
+    body = request.get_json(silent=True)
+    state, error = _parse(body)
+    if error:
+        return error
+    try:
+        analysis = calibration.analyze(state, (body or {}).get("records"))
+    except engine.ValidationError as exc:
+        return _bad(str(exc))
+    return jsonify({"ok": True, "analysis": analysis.as_dict()})
+
+
+@app.post("/api/calibrate/backfill")
+def calibrate_backfill():
+    """Backfill the ONE diagnosed wrong line's actual switch.
+
+    The server re-runs the diagnosis from the submitted records and only
+    accepts when the unique consistent hypothesis is the flip of the named
+    line.  The correction is authoritative: isolation is recomputed on
+    the new wiring, but an infeasible result never rolls the backfill back.
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _bad("请求体必须是 JSON 对象")
+    line_id = engine.clean_name(body.get("line_id"))
+    state, error = _parse(body)
+    if error:
+        return error
+    if not line_id or not any(ln.id == line_id for ln in state.lines):
+        return _bad(f"没有找到线路「{line_id}」")
+    try:
+        analysis = calibration.analyze(state, body.get("records"))
+    except engine.ValidationError as exc:
+        return _bad(str(exc))
+
+    if (analysis.status != calibration.STATUS_IDENTIFIED
+            or analysis.identified_line_id != line_id):
+        return jsonify({
+            "ok": False,
+            "accepted": False,
+            "error": "只有唯一确定一条错线时才能回填实际开关。",
+            "reason": ("当前记录还不能唯一确定错线，"
+                       "或指定线路与诊断结果不一致，未执行回填。"),
+            "state": _serialize_state(state),
+            "analysis": analysis.as_dict(),
+        }), 409
+
+    try:
+        candidate = calibration.apply_backfill(state, line_id)
+    except engine.ValidationError as exc:
+        return _bad(str(exc))
+
+    flipped = next(ln for ln in candidate.lines if ln.id == line_id)
+    previous = next(ln for ln in state.lines if ln.id == line_id)
+    reason = (
+        f"已按校线结论回填 {line_id} 的实际开关"
+        f"（接线表由「{calibration.switch_word(previous.closed)}」改为"
+        f"「{calibration.switch_word(flipped.closed)}」），并按新接法重算隔离。"
+    )
+    return _response(
+        candidate, accepted=True, reason=reason,
+        extra={
+            "backfill": {
+                "line_id": line_id,
+                "previous_closed": previous.closed,
+                "closed": flipped.closed,
+            },
+            "calibration_reset": True,
+        })
+
+
 SAMPLE = {
     "lines": [
         {"id": "L1", "source": "Vocal", "targets": ["Singer"], "locked": True},
@@ -206,6 +293,33 @@ SAMPLE = {
         {"id": "Drummer", "must": ["Click", "Bass"], "forbid": ["Vocal"]},
         {"id": "Guitarist", "must": ["GTR"], "forbid": ["Vocal", "Click"]},
         {"id": "Bassist", "must": ["Bass"], "forbid": ["Click"]},
+    ],
+}
+
+
+# Built-in wiring for the 校线 (line-check) drill.  It contains:
+# * CL1 — one shared Kick send to both Drummer and Bassist (the shared-send
+#   diagnosis path; ground truth for that session is "CL1 actually closed");
+# * CL6 — Singer's only Kick route, so backfilling its diagnosed flip
+#   (table open -> actually closed) leaves Singer's must-hear Kick with no
+#   surviving line: the required "回填后无解" path, whose switch is kept.
+CAL_SAMPLE = {
+    "lines": [
+        {"id": "CL1", "source": "Kick", "targets": ["Drummer", "Bassist"]},
+        {"id": "CL2", "source": "Click", "targets": ["Drummer"], "locked": True},
+        {"id": "CL3", "source": "Bass", "targets": ["Drummer"]},
+        {"id": "CL4", "source": "GTR", "targets": ["Guitarist"]},
+        {"id": "CL5", "source": "Vocal", "targets": ["Guitarist"], "locked": True},
+        {"id": "CL6", "source": "Kick", "targets": ["Singer"]},
+        {"id": "CL7", "source": "GTR", "targets": ["Singer"]},
+        {"id": "CL8", "source": "Click", "targets": ["Bassist"]},
+        {"id": "CL9", "source": "Bass", "targets": ["Bassist"]},
+    ],
+    "headphones": [
+        {"id": "Drummer", "must": ["Click", "Bass"], "forbid": ["Kick"]},
+        {"id": "Bassist", "must": ["Bass"], "forbid": ["Click", "Kick"]},
+        {"id": "Singer", "must": ["Kick"], "forbid": ["GTR"]},
+        {"id": "Guitarist", "must": ["GTR"], "forbid": []},
     ],
 }
 
